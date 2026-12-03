@@ -91,7 +91,7 @@ fn build_channels(c: &Config) -> Vec<Channel> {
             signal: Event::new(true).expect("create event"),
             sub: None,
             retry_at: Some(Instant::now()),
-            status: ChannelStatus { name: name.into(), state: "starting".into(), detail: String::new() },
+            status: ChannelStatus { name: name.into(), state: "starting".into(), detail: String::new(), warnings: Vec::new() },
         })
         .collect()
 }
@@ -226,20 +226,16 @@ fn open_channel(ch: &mut Channel, db: &Db) {
             ch.retry_at = None;
             ch.status.state = "active".into();
             ch.status.detail = if bookmark.is_some() {
-                "resumed from bookmark".into()
+                "continuing after the last event it processed".into()
             } else if from_oldest {
-                "recovering since last start".into()
+                "no matching event seen yet, so each start re-reads the log from when monitoring began".into()
             } else {
                 let _ = db.set_kv(&since_key, &crate::db::ts(chrono::Utc::now()));
-                "started (new events only)".into()
+                "first start: watching for new events".into()
             };
-            if ch.name == CH_SECURITY {
-                let w = crate::auditpol::warnings(&ch.cfg);
-                if !w.is_empty() {
-                    let w = w.join("; ");
-                    logging::warn(&format!("audit policy: {w}"));
-                    ch.status.detail.push_str(&format!("; WARNING: {w}"));
-                }
+            ch.status.warnings = if ch.name == CH_SECURITY { crate::auditpol::warnings(&ch.cfg) } else { Vec::new() };
+            for w in &ch.status.warnings {
+                logging::warn(&format!("audit policy: {w}"));
             }
             ch.signal.set(); // drain immediately
             logging::info(&format!("subscribed to {} ({})", ch.name, ch.status.detail));

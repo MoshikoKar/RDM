@@ -90,6 +90,9 @@ pub fn status() -> i32 {
             println!("Email configured: {}", if s.smtp_configured { "yes" } else { "no" });
             for c in &s.monitoring {
                 println!("  {:<75} {} {}", c.name, c.state, c.detail);
+                for w in &c.warnings {
+                    println!("    WARNING: {w}");
+                }
             }
             println!("Pending notifications: {}   Failed: {}", s.pending_notifications, s.failed_notifications);
             if let Some(t) = s.last_connection {

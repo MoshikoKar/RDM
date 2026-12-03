@@ -304,12 +304,13 @@ pub fn alert_message(c: &Connection, host: &str, ctx: &AlertContext, cfg: &Confi
 fn render(title: &str, rows: &[(&str, String)], notes: &[String], footer: &str) -> (String, String) {
     let mut text = format!("{title}\r\n----------------------------------------\r\n");
     for (k, v) in rows {
-        text.push_str(&format!("{:<18} {}\r\n", format!("{k}:"), v));
+        // Continuation lines of a multi-line value line up under the first.
+        text.push_str(&format!("{:<18} {}\r\n", format!("{k}:"), v.replace('\n', &format!("\r\n{:<19}", ""))));
     }
     text.push_str("----------------------------------------\r\n");
     let mut html = format!("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>{STYLE}</style></head><body><h2>{}</h2><table>", html_escape(title));
     for (k, v) in rows {
-        html.push_str(&format!("<tr><th>{}</th><td>{}</td></tr>", html_escape(k), html_escape(v)));
+        html.push_str(&format!("<tr><th>{}</th><td>{}</td></tr>", html_escape(k), html_escape(v).replace('\n', "<br>")));
     }
     html.push_str("</table>");
     for n in notes {
@@ -464,15 +465,18 @@ pub struct HeartbeatInfo {
 }
 
 pub fn heartbeat_message(i: &HeartbeatInfo) -> Message {
+    use rdpmon_core::ipc::channel_label;
     let mut problems = Vec::new();
     if i.channels.is_empty() {
-        problems.push("No event log channel is being monitored.".to_string());
+        problems.push("No event log is being monitored, so no alert can be sent.".to_string());
     }
     for c in &i.channels {
+        let label = channel_label(&c.name);
         if c.state != "active" {
-            problems.push(format!("{} is {}.", c.name, c.state));
-        } else if c.detail.contains("WARNING") {
-            problems.push(format!("{}: {}", c.name, c.detail));
+            problems.push(format!("{label} is not being read ({}): {}. Alerts from this log are missed until it recovers.", c.state, c.detail));
+        }
+        for w in &c.warnings {
+            problems.push(format!("{label}: {w}"));
         }
     }
     if let Some(t) = i.oldest_pending {
@@ -482,18 +486,36 @@ pub fn heartbeat_message(i: &HeartbeatInfo) -> Message {
     }
     let state = if problems.is_empty() { "OK" } else { "WARNING" };
     let subject = one_line(&format!("RDP Monitor heartbeat: {} {state}", i.host), 200);
+    let status = match problems.len() {
+        0 => "OK".to_string(),
+        1 => "WARNING - 1 problem, see below".to_string(),
+        n => format!("WARNING - {n} problems, see below"),
+    };
     let mut rows = vec![
         ("Computer", i.host.clone()),
-        ("Status", state.to_string()),
+        ("Status", status),
         ("Agent version", rdpmon_core::VERSION.to_string()),
         ("Running for", duration_text(i.uptime)),
     ];
-    let channels: Vec<String> = i.channels.iter().map(|c| format!("{}: {} ({})", c.name, c.state, c.detail)).collect();
-    rows.push(("Event channels", if channels.is_empty() { "none".into() } else { channels.join(" | ") }));
+    let channels: Vec<String> = i
+        .channels
+        .iter()
+        .map(|c| {
+            let state = if c.state == "active" { "reading" } else { c.state.as_str() };
+            let flag = match c.warnings.len() {
+                0 => String::new(),
+                1 => " [1 problem]".to_string(),
+                n => format!(" [{n} problems]"),
+            };
+            format!("{}: {state}{flag} - {}", channel_label(&c.name), c.detail)
+        })
+        .collect();
+    rows.push(("Event logs", if channels.is_empty() { "none".into() } else { channels.join("\n") }));
     rows.push(("RDP connections (24 h)", i.connections_24h.to_string()));
     rows.push(("Emails waiting", i.pending.to_string()));
     rows.push(("Last delivery error", i.last_error.clone().unwrap_or_else(|| "none".into())));
-    let (text, html) = render(&format!("RDP Monitor heartbeat - {state}"), &rows, &problems, &format!("Sent daily at {}.", local(i.now)));
+    let notes: Vec<String> = problems.iter().enumerate().map(|(n, p)| format!("Problem {}: {p}", n + 1)).collect();
+    let (text, html) = render(&format!("RDP Monitor heartbeat - {state}"), &rows, &notes, &format!("Sent daily at {}.", local(i.now)));
     Message { subject, text, html }
 }
 
@@ -885,21 +907,31 @@ mod tests {
 
     #[test]
     fn heartbeat_ok_and_warning() {
-        let ok = |n: &str| ChannelStatus { name: n.into(), state: "active".into(), detail: "resumed from bookmark".into() };
+        let ok = |n: &str| ChannelStatus { name: n.into(), state: "active".into(), detail: "continuing".into(), warnings: vec![] };
         let m = heartbeat_message(&hb(vec![ok("Security"), ok("LSM")], None));
         assert_eq!(m.subject, "RDP Monitor heartbeat: PC01 OK");
         assert!(m.text.contains("Running for:") && m.text.contains("1 h 15 min"));
         assert!(m.text.contains("RDP connections (24 h): 3"));
-        let err = ChannelStatus { name: "Security".into(), state: "error".into(), detail: "access <denied>".into() };
+        let err = ChannelStatus { name: "Security".into(), state: "error".into(), detail: "access <denied>".into(), warnings: vec![] };
         let w = heartbeat_message(&hb(vec![err, ok("LSM")], None));
         assert!(w.subject.ends_with("WARNING"));
-        assert!(w.text.contains("Security is error."));
+        assert!(w.text.contains("Problem 1: Security log is not being read (error)"));
         assert!(w.html.contains("access &lt;denied&gt;"));
         let queued = heartbeat_message(&hb(vec![ok("Security")], Some(Utc::now() - Duration::hours(2))));
         assert!(queued.subject.ends_with("WARNING") && queued.text.contains("waiting in the queue"));
         assert!(heartbeat_message(&hb(vec![ok("Security")], Some(Utc::now() - Duration::minutes(5)))).subject.ends_with("OK"));
-        let audit = ChannelStatus { name: "Security".into(), state: "active".into(), detail: "started; WARNING: 'File Share' success auditing is off".into() };
-        assert!(heartbeat_message(&hb(vec![audit], None)).subject.ends_with("WARNING"));
+        let audit = ChannelStatus {
+            name: "Security".into(),
+            state: "active".into(),
+            detail: "continuing".into(),
+            warnings: vec!["No shared folder access emails will be sent".into()],
+        };
+        let a = heartbeat_message(&hb(vec![audit, ok("Microsoft-Windows-TerminalServices-LocalSessionManager/Operational")], None));
+        assert!(a.subject.ends_with("WARNING"));
+        assert!(a.text.contains("WARNING - 1 problem, see below"));
+        assert!(a.text.contains("Security log: reading [1 problem] - continuing"));
+        assert!(a.html.contains("<br>Session Manager log: reading - continuing"), "one line per log");
+        assert!(a.text.contains("Problem 1: Security log: No shared folder access emails will be sent"));
         assert!(heartbeat_message(&hb(vec![], None)).subject.ends_with("WARNING"));
     }
 

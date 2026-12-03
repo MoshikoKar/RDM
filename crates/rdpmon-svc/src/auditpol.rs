@@ -25,40 +25,83 @@ fn query(guid: &GUID) -> Option<(bool, bool)> {
     }
 }
 
-/// (subcategory, success needed, failure needed) for the current settings.
-pub fn required(cfg: &Config) -> Vec<(&'static str, GUID, bool, bool)> {
+/// One audit subcategory an enabled alert depends on.
+pub struct Requirement {
+    pub name: &'static str,
+    pub guid: GUID,
+    pub success: bool,
+    pub failure: bool,
+    /// The alert that gets no events while this auditing is off.
+    pub alert: &'static str,
+}
+
+/// Audit subcategories the current settings depend on.
+pub fn required(cfg: &Config) -> Vec<Requirement> {
     let mut v = Vec::new();
     if cfg.failed_logons_active() {
-        v.push(("Logon", LOGON, false, true));
+        v.push(Requirement {
+            name: "Logon",
+            guid: LOGON,
+            success: false,
+            failure: true,
+            alert: "failed logon emails (Security 4625)",
+        });
     }
     if cfg.smb.enabled {
-        v.push(("File Share", FILE_SHARE, cfg.smb.notify_success, false));
+        if cfg.smb.notify_success {
+            v.push(Requirement {
+                name: "File Share",
+                guid: FILE_SHARE,
+                success: true,
+                failure: false,
+                alert: "shared folder access emails (Security 5140)",
+            });
+        }
         if cfg.smb.notify_failed {
-            v.push(("Detailed File Share", DETAILED_FILE_SHARE, false, true));
+            v.push(Requirement {
+                name: "Detailed File Share",
+                guid: DETAILED_FILE_SHARE,
+                success: false,
+                failure: true,
+                alert: "denied shared folder access emails (Security 5145)",
+            });
         }
     }
     v
 }
 
-/// Human-readable warnings for required auditing that is off. Empty when
-/// everything needed is on, or the policy cannot be read.
+/// One warning per required subcategory whose auditing is off: which alert
+/// cannot fire, why, and the command that fixes it. Empty when everything
+/// needed is on, or the policy cannot be read.
 pub fn warnings(cfg: &Config) -> Vec<String> {
     let mut out = Vec::new();
-    for (name, guid, success, failure) in required(cfg) {
-        let Some((s, f)) = query(&guid) else { continue };
+    for r in required(cfg) {
+        let Some((s, f)) = query(&r.guid) else { continue };
         let mut missing = Vec::new();
-        if success && !s {
+        if r.success && !s {
             missing.push("success");
         }
-        if failure && !f {
+        if r.failure && !f {
             missing.push("failure");
         }
         if !missing.is_empty() {
-            let flags = missing.iter().map(|m| format!("/{m}:enable")).collect::<Vec<_>>().join(" ");
-            out.push(format!("'{name}' {} auditing is off (auditpol /set /subcategory:\"{name}\" {flags})", missing.join(" and ")));
+            out.push(warning_text(&r, &missing));
         }
     }
     out
+}
+
+fn warning_text(r: &Requirement, missing: &[&str]) -> String {
+    let flags = missing.iter().map(|m| format!("/{m}:enable")).collect::<Vec<_>>().join(" ");
+    format!(
+        "No {} will be sent: Windows audit policy '{}' ({}) is off, so Windows never writes these events. \
+         Fix in an elevated prompt: auditpol /set /subcategory:\"{}\" {flags} \
+         (or in the domain GPO under Advanced Audit Policy > Object Access / Logon/Logoff, which overrides local settings).",
+        r.alert,
+        r.name,
+        missing.join(" and "),
+        r.name,
+    )
 }
 
 #[cfg(test)]
@@ -75,13 +118,25 @@ mod tests {
     fn requirements_follow_settings() {
         let mut c = Config::default();
         c.smb.enabled = true;
-        let names: Vec<&str> = required(&c).iter().map(|r| r.0).collect();
+        let names: Vec<&str> = required(&c).iter().map(|r| r.name).collect();
         assert_eq!(names, vec!["Logon", "File Share", "Detailed File Share"]);
         c.smb.notify_failed = false;
-        let names: Vec<&str> = required(&c).iter().map(|r| r.0).collect();
+        let names: Vec<&str> = required(&c).iter().map(|r| r.name).collect();
         assert_eq!(names, vec!["File Share"]);
+        c.smb.notify_success = false;
+        assert!(required(&c).is_empty(), "monitoring without share emails needs no share auditing");
         // Reading the policy must not fail or panic (it may be unreadable
         // without elevation, which yields no warning).
         let _ = warnings(&c);
+    }
+
+    #[test]
+    fn warning_names_alert_and_fix() {
+        let mut c = Config::default();
+        c.smb.enabled = true;
+        let r = required(&c).into_iter().find(|r| r.name == "File Share").unwrap();
+        let w = warning_text(&r, &["success"]);
+        assert!(w.starts_with("No shared folder access emails (Security 5140) will be sent"), "{w}");
+        assert!(w.contains(r#"auditpol /set /subcategory:"File Share" /success:enable"#), "{w}");
     }
 }

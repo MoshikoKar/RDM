@@ -6,7 +6,7 @@
 slint::include_modules!();
 
 use rdpmon_core::config::{split_addresses, Config, Encryption, UpdateProvider};
-use rdpmon_core::ipc::{self, Request, Response, StatusInfo};
+use rdpmon_core::ipc::{self, channel_label, Request, Response, StatusInfo};
 use std::sync::Mutex;
 
 const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
@@ -75,20 +75,6 @@ fn local_time(s: &str) -> String {
         .unwrap_or_else(|_| s.to_string())
 }
 
-fn channel_label(name: &str) -> &str {
-    if name == "Security" {
-        "Security log"
-    } else if name.contains("LocalSessionManager") {
-        "Session Manager log"
-    } else if name.contains("RemoteConnectionManager") {
-        "Remote Connection Manager log"
-    } else {
-        name
-    }
-}
-
-
-
 /// Starts the removal without waiting for it: this utility lives in the
 /// installation folder, so it must exit to let msiexec remove it (otherwise
 /// the file is in use, removal needs a reboot and Restart Manager may close
@@ -107,7 +93,11 @@ fn fill_status(ui: &AppWindow, s: &StatusInfo) {
     ui.set_version(s.version.clone().into());
     ui.set_hostname(s.hostname.clone().into());
     ui.set_service_state("Running".into());
-    let mon: Vec<String> = s.monitoring.iter().map(|c| format!("{}: {} ({})", channel_label(&c.name), c.state, c.detail)).collect();
+    let mut mon = Vec::new();
+    for c in &s.monitoring {
+        mon.push(format!("{}: {} ({})", channel_label(&c.name), c.state, c.detail));
+        mon.extend(c.warnings.iter().map(|w| format!("  WARNING: {w}")));
+    }
     ui.set_monitoring_text(if mon.is_empty() { "Starting...".into() } else { mon.join("\n").into() });
     ui.set_queue_text(format!("{} waiting, {} failed{}", s.pending_notifications, s.failed_notifications, if s.smtp_configured { "" } else { " (email not configured)" }).into());
     ui.set_last_connection(s.last_connection.clone().unwrap_or_else(|| "none recorded".into()).into());

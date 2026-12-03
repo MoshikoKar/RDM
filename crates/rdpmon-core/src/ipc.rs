@@ -47,6 +47,24 @@ pub struct ChannelStatus {
     pub name: String,
     pub state: String,
     pub detail: String,
+    /// Problems that do not stop the channel but leave an enabled alert
+    /// without events, e.g. required audit policy that is off. Each entry
+    /// says which alert is affected and how to fix it.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// Readable name of a monitored event log channel.
+pub fn channel_label(name: &str) -> &str {
+    if name == "Security" {
+        "Security log"
+    } else if name.contains("LocalSessionManager") {
+        "Session Manager log"
+    } else if name.contains("RemoteConnectionManager") {
+        "Remote Connection Manager log"
+    } else {
+        name
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
