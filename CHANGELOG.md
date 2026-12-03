@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.3 - 2026-12-03
+
+### Fixed
+- **Shared folder (SMB) emails never arrived** when Windows 'File Share' /
+  'Detailed File Share' auditing was off (the Windows default), because
+  Windows never wrote events 5140/5145. The service now turns on the audit
+  subcategories the enabled alerts need (only adding, never removing) and
+  checks again every 5 minutes, since a domain GPO can turn them back off. It
+  warns only when it cannot fix it.
+
+### Changed
+- **Clearer heartbeat.** One line per event log with a readable name, the
+  number of problems in Status, and each problem listed below the table.
+  Status texts say what they mean: "recovering since last start" (not a
+  fault) now reads "no matching event seen yet, so each start re-reads the log
+  from when monitoring began".
+- Audit policy warnings name the alert that cannot work (for example "No
+  shared folder access emails (Security 5140) will be sent"), the reason, and
+  the `auditpol` command or GPO setting that fixes it. The status page and
+  `rdpmon-svc status` show them on their own lines.
+
 ## 0.2.2 - 2026-11-25
 
 No functional changes. This release exercises the automatic update path
