@@ -826,7 +826,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                             Hint {
-                                text: "Needs auditing on this computer: auditpol /set /subcategory:\"File Share\" /success:enable, /subcategory:\"Detailed File Share\" /failure:enable (never success: very noisy), /subcategory:\"Logon\" /failure:enable. The status page warns when one is off.";
+                                text: "Needs Windows auditing (File Share success, Detailed File Share failure, Logon failure). The service turns it on by itself after you save. If a domain GPO keeps it off, the status page and the heartbeat say so and give the auditpol command or GPO setting.";
                             }
                             Section {
                                 text: "History";

@@ -199,6 +199,10 @@ pub fn run(shared: Arc<Shared>) {
                     // Health check: EvtNext on a broken subscription returns an
                     // error (e.g. Event Log service restarted) → re-subscribe.
                     drain_all(&shared, &mut db, &mut corr, &mut failed, &mut channels);
+                    // A domain GPO refresh can turn required auditing off again.
+                    for ch in channels.iter_mut().filter(|c| c.sub.is_some()) {
+                        check_audit_policy(ch);
+                    }
                     next_health = Instant::now() + HEALTH_INTERVAL;
                 }
             }
@@ -233,10 +237,7 @@ fn open_channel(ch: &mut Channel, db: &Db) {
                 let _ = db.set_kv(&since_key, &crate::db::ts(chrono::Utc::now()));
                 "first start: watching for new events".into()
             };
-            ch.status.warnings = if ch.name == CH_SECURITY { crate::auditpol::warnings(&ch.cfg) } else { Vec::new() };
-            for w in &ch.status.warnings {
-                logging::warn(&format!("audit policy: {w}"));
-            }
+            check_audit_policy(ch);
             ch.signal.set(); // drain immediately
             logging::info(&format!("subscribed to {} ({})", ch.name, ch.status.detail));
         }
@@ -246,6 +247,24 @@ fn open_channel(ch: &mut Channel, db: &Db) {
             ch.status.detail = describe_open_error(&e);
             logging::warn(&format!("cannot subscribe to {}: {} - retrying in 60 s", ch.name, ch.status.detail));
         }
+    }
+}
+
+/// Security log only: turns on the auditing the enabled alerts need and
+/// records what is still off. Logs a warning only when it changes.
+fn check_audit_policy(ch: &mut Channel) {
+    if ch.name != CH_SECURITY {
+        return;
+    }
+    for d in crate::auditpol::ensure(&ch.cfg) {
+        logging::info(&format!("audit policy: {d}"));
+    }
+    let w = crate::auditpol::warnings(&ch.cfg);
+    if w != ch.status.warnings {
+        for x in &w {
+            logging::warn(&format!("audit policy: {x}"));
+        }
+        ch.status.warnings = w;
     }
 }
 

@@ -130,7 +130,10 @@ One email per account + IP + share per quiet period. `exclude_shares` (e.g.
 `IPC$`, `print$`) and `admin_shares_only` only suppress the email; every event is
 still recorded in history, and the weekly report lists share access per user, IP
 and share. Account names are not filtered (an account named `x$` still alerts).
-Prerequisites - the status page shows a warning when one is missing:
+Prerequisites: the service turns this auditing on by itself when these alerts
+are enabled (it only adds, never removes), and checks again every 5 minutes.
+If it cannot (a domain GPO with Advanced Audit Policy overrides local settings),
+the status page and the heartbeat show a warning; set it in the GPO or run:
 
 ```
 auditpol /set /subcategory:"File Share" /success:enable
